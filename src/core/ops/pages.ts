@@ -248,6 +248,8 @@ const put_page: Operation = {
       // Pack load failed; fall through to legacy inferType behavior.
       activePack = undefined;
     }
+    const sourceId = ctx.sourceId ?? 'default';
+    const pageBeforeWrite = await ctx.engine.getPage(slug, { sourceId });
     const result = await importFromContent(ctx.engine, slug, p.content as string, {
       noEmbed,
       // v0.42 (#1699): untrusted callers can't smuggle gate-owned frontmatter
@@ -326,6 +328,47 @@ const put_page: Operation = {
       }
     }
 
+    // `gbrain lint` requires a top-level `created` field, while the canonical
+    // page row already owns two trustworthy creation timestamps. Keep an
+    // explicitly supplied value, preserve the prior value when an update
+    // omits it, and derive it only for a page that has never had one.
+    //
+    // Persist the normalized frontmatter back to the DB before write-through
+    // so DB-only callers and the rendered markdown see the same value.
+    let pageForWriteThrough = result.status !== 'error'
+      ? await ctx.engine.getPage(result.slug, { sourceId })
+      : null;
+    let createdForWriteThrough: unknown;
+    if (pageForWriteThrough) {
+      const savedFrontmatter = pageForWriteThrough.frontmatter ?? {};
+      const hasSavedCreated = Object.prototype.hasOwnProperty.call(savedFrontmatter, 'created');
+      const priorFrontmatter = result.slug === slug ? (pageBeforeWrite?.frontmatter ?? {}) : {};
+      const hasPriorCreated = Object.prototype.hasOwnProperty.call(priorFrontmatter, 'created');
+      createdForWriteThrough = hasSavedCreated
+        ? savedFrontmatter.created
+        : hasPriorCreated
+          ? priorFrontmatter.created
+          : pageForWriteThrough.ingested_at?.toISOString()
+            ?? pageForWriteThrough.created_at.toISOString();
+
+      if (!hasSavedCreated) {
+        pageForWriteThrough = await ctx.engine.putPage(result.slug, {
+          type: pageForWriteThrough.type,
+          title: pageForWriteThrough.title,
+          compiled_truth: pageForWriteThrough.compiled_truth,
+          timeline: pageForWriteThrough.timeline,
+          frontmatter: {
+            ...savedFrontmatter,
+            created: createdForWriteThrough,
+          },
+          content_hash: pageForWriteThrough.content_hash,
+          source_kind: pageForWriteThrough.source_kind,
+          source_uri: pageForWriteThrough.source_uri,
+          ingested_via: pageForWriteThrough.ingested_via,
+        }, { sourceId });
+      }
+    }
+
     // v0.38 put_page write-through (ingestion cathedral):
     // After importFromContent succeeds, if `sync.repo_path` resolves to a
     // real directory, persist the markdown file to disk alongside the DB
@@ -342,7 +385,6 @@ const put_page: Operation = {
     const isSandboxSubagent = ctx.viaSubagent === true
       && !(Array.isArray(ctx.allowedSlugPrefixes) && ctx.allowedSlugPrefixes.length > 0);
     if (!ctx.dryRun && result.status !== 'error' && !isSandboxSubagent) {
-      const sourceId = ctx.sourceId ?? 'default';
       const provenanceVia = ctx.remote === false ? 'put_page' : 'mcp:put_page';
       // Shared canonical write-through (also used by `gbrain brainstorm/lsd
       // --save`). Renders the file from the saved DB row and writes it
@@ -353,6 +395,7 @@ const put_page: Operation = {
           ingested_via: provenanceVia,
           ingested_at: new Date().toISOString(),
           source_kind: provenanceVia,
+          created: createdForWriteThrough,
         },
         logger: ctx.logger,
       });

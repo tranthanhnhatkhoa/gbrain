@@ -208,10 +208,11 @@ describe('post-write read-back verification', () => {
     // Use a slug-specific counter to avoid interference from other tests
     // that might call getPage on the same engine.
     //
-    // The put_page handler calls getPage via importFromContent, which makes
-    // two getPage calls for this slug:
-    //   1. importFromContent's existing-page check
-    //   2. verifyPageReadable's read-back (the one we intercept)
+    // The put_page handler reads the prior frontmatter before import, then
+    // importFromContent makes two getPage calls for this slug:
+    //   1. put_page's prior-frontmatter read
+    //   2. importFromContent's existing-page check
+    //   3. verifyPageReadable's read-back (the one we intercept)
     const slugCallCount = new Map<string, number>();
     const originalGetPage = engine.getPage.bind(engine);
     const interceptingGetPage = async (
@@ -220,8 +221,8 @@ describe('post-write read-back verification', () => {
     ) => {
       const count = (slugCallCount.get(s) ?? 0) + 1;
       slugCallCount.set(s, count);
-      // Intercept the read-back call (callCount == 2 for this slug).
-      if (s === slug && count === 2) {
+      // Intercept the read-back call (callCount == 3 for this slug).
+      if (s === slug && count === 3) {
         return null;
       }
       return originalGetPage(s, opts);

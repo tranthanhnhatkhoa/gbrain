@@ -110,6 +110,29 @@ describe('put_page write-through — happy path', () => {
     const onDisk = fs.readFileSync(result.write_through!.path!, 'utf8');
     expect(onDisk).toMatch(/ingested_via:\s*put_page/);
     expect(onDisk).toMatch(/ingested_at:/);
+    expect(onDisk).toMatch(/created:/);
+    const page = await engine.getPage('inbox/provenance', { sourceId: 'default' });
+    expect(page?.frontmatter.created).toBeDefined();
+  });
+
+  test('preserves created when an update omits it', async () => {
+    const ctx = makeCtx();
+    const created = '2024-02-03T04:05:06.000Z';
+    await putPage.handler(ctx, {
+      slug: 'inbox/created-preserved',
+      content: `---\ntitle: First\ncreated: ${created}\n---\n\nfirst body`,
+    });
+
+    const result = (await putPage.handler(ctx, {
+      slug: 'inbox/created-preserved',
+      content: '---\ntitle: Updated\n---\n\nupdated body',
+    })) as { write_through?: { written: boolean; path?: string } };
+
+    expect(result.write_through?.written).toBe(true);
+    const page = await engine.getPage('inbox/created-preserved', { sourceId: 'default' });
+    expect(page?.frontmatter.created).toBe(created);
+    const onDisk = fs.readFileSync(result.write_through!.path!, 'utf8');
+    expect(onDisk).toMatch(new RegExp(`created:\\s*['"]?${created.replaceAll('.', '\\.')}['"]?`));
   });
 
   test('MCP/remote callers get ingested_via=mcp:put_page', async () => {
